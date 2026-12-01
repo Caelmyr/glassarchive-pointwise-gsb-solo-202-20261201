@@ -49,6 +49,8 @@ EXPOSURES = (
              ((521, 268, 542, 278),)),
     Exposure("After · reflected", "reflected", "after", "2026-10-29T15:13:00Z", 421, (3, -2),
              ((171, 351, 182, 381), (600, 220, 615, 235))),
+    Exposure("After · reflected · overlap", "reflected", "after", "2026-10-29T15:26:00Z", 613, (16, 4),
+             ((300, 360, 322, 388), (70, 120, 96, 146))),
 )
 
 

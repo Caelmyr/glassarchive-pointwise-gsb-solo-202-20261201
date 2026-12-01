@@ -73,6 +73,19 @@
         <article id="saved-detail" hidden>
           <div class="image-toolbar"><div><h2 id="saved-title"></h2><p id="saved-info"></p></div><label>Layer<select id="result-layer"></select></label></div>
           <div class="image-stage result-image"><img id="saved-image" alt="Saved measurement result"></div>
+          <div id="seam-controls" class="seam-controls" hidden>
+            <div class="seam-toggles">
+              <label class="check"><input type="checkbox" id="seam-show-line" checked>Seam boundary</label>
+              <label class="check"><input type="checkbox" id="seam-show-band">Allowed band</label>
+              <label class="check"><input type="checkbox" id="seam-show-cluster">Painted cluster</label>
+            </div>
+            <p id="seam-readout" class="seam-readout">Click the joined image to read the chosen original capture and its native coordinates. Missing evidence is reported as no evidence.</p>
+            <div class="seam-actions">
+              <button type="button" id="seam-transect-start">Start short transect</button>
+              <span id="seam-transect-status"></span>
+            </div>
+            <div id="seam-transect-result"></div>
+          </div>
           <div id="saved-stats"></div>
           <div id="saved-data"></div>
           <section id="review-controls">

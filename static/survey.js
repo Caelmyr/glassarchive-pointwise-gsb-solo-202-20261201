@@ -1,7 +1,8 @@
 "use strict";
 
 const element = id => document.getElementById(id);
-const state = { workspaces: [], captures: [], survey: null, current: null, spots: [], tools: {}, points: [], pixel: null, results: [], active: null, tab: "measure", batch: null };
+const state = { workspaces: [], captures: [], survey: null, current: null, spots: [], tools: {}, points: [], pixel: null, results: [], active: null, tab: "measure", batch: null,
+  seam: { band: [], clusters: [[]], strokes: [[]], mode: "band", source: "first", candidate: "smooth", preview: null } };
 const labels = {
   minimum_cover:"Required coverage", min_coverage:"Required scale support",
   minimum_support:"Required image support", blue_trace_threshold:"Blue trace-cue threshold",
@@ -181,6 +182,7 @@ async function paintView() {
 function resetMarks() {
   state.points = [];
   state.pixel = null;
+  state.seam = { band: [], clusters: [[]], strokes: [[]], mode: "band", source: "first", candidate: "smooth", preview: null };
   element("clear-marks").disabled = true;
   element("save-spot").disabled = true;
   element("point-reading").textContent = "";
@@ -195,6 +197,7 @@ function drawOverlay() {
   canvas.height = active.height;
   const context = canvas.getContext("2d");
   context.clearRect(0, 0, canvas.width, canvas.height);
+  if (operation() === "seam-join") return drawSeamOverlay(context, canvas);
   if (!state.points.length) return;
   const coords = state.points;
   context.strokeStyle = "#ecf4c2";
@@ -215,6 +218,40 @@ function drawOverlay() {
     context.fill();
   }
 }
+function polygonPath(context, points, close = true) {
+  if (!points.length) return;
+  context.beginPath();
+  context.moveTo(points[0][0], points[0][1]);
+  for (const [x, y] of points.slice(1)) context.lineTo(x, y);
+  if (close) context.closePath();
+}
+function drawSeamOverlay(context, canvas) {
+  const seam = state.seam;
+  const lw = Math.max(1.4, canvas.width / 420);
+  const paint = (points, stroke, fill) => {
+    if (!points || points.length < 2) return;
+    polygonPath(context, points, points.length >= 3);
+    if (fill) { context.fillStyle = fill; context.fill(); }
+    context.strokeStyle = stroke; context.lineWidth = lw; context.stroke();
+  };
+  if (seam.band.length) paint(seam.band, "#ffd65a", "#ffd65a22");
+  seam.clusters.forEach(group => paint(group, "#78ebaa", "#78ebaa22"));
+  seam.strokes.forEach(group => {
+    if (!group.length) return;
+    context.strokeStyle = "#8fc7ff"; context.lineWidth = Math.max(2, lw * 1.4);
+    context.beginPath(); context.moveTo(group[0][0], group[0][1]);
+    for (const [x, y] of group.slice(1)) context.lineTo(x, y); context.stroke();
+  });
+  const preview = seam.preview;
+  if (preview) {
+    const stats = preview.report.statistics;
+    context.strokeStyle = "#ff5c5c"; context.lineWidth = Math.max(2, lw * 1.6);
+    context.setLineDash([7, 5]);
+    context.beginPath(); context.moveTo(stats.seam_column, stats.seam_top_row);
+    context.lineTo(stats.seam_column, stats.seam_bottom_row); context.stroke();
+    context.setLineDash([]);
+  }
+}
 function pointer(event) {
   const bounds = element("overlay").getBoundingClientRect();
   const item = state.current;
@@ -228,6 +265,12 @@ async function pick(event) {
   const mark = pointer(event);
   if (!mark || !item) return;
   state.pixel = mark;
+  if (operation() === "seam-join") {
+    seamPick(mark);
+    element("marks-status").textContent = seamStatus();
+    drawOverlay();
+    return;
+  }
   if (op().drawing !== "none") {
     if ((op().drawing === "pair" && state.points.length === 2) || op().drawing === "point") state.points = [];
     if (state.points.length < 24) state.points.push(mark);
@@ -236,6 +279,30 @@ async function pick(event) {
     drawOverlay();
   }
   await readNativePoint(item,mark);
+}
+function seamPick(mark) {
+  const seam = state.seam;
+  if (seam.mode === "band") {
+    if (seam.band.length >= 24) seam.band = [];
+    seam.band.push(mark);
+  } else if (seam.mode === "cluster") {
+    let group = seam.clusters[seam.clusters.length - 1];
+    if (!Array.isArray(group)) group = [];
+    if (group.length >= 24) { seam.clusters.push([mark]); } else group.push(mark);
+    seam.clusters[seam.clusters.length - 1] = group;
+  } else if (seam.mode === "stroke") {
+    let group = seam.strokes[seam.strokes.length - 1];
+    if (!Array.isArray(group)) group = [];
+    if (group.length >= 24) { seam.strokes.push([mark]); } else group.push(mark);
+    seam.strokes[seam.strokes.length - 1] = group;
+  }
+  seam.preview = null;
+}
+function seamStatus() {
+  const seam = state.seam;
+  if (seam.mode === "band") return "Seam band · " + seam.band.length + " vertices";
+  if (seam.mode === "cluster") return "Painted cluster · " + seam.clusters.reduce((n, g) => n + (g?.length || 0), 0) + " vertices";
+  return "Brush strokes · " + seam.strokes.reduce((n, g) => n + (g?.length || 0), 0) + " points";
 }
 async function readNativePoint(item,mark) {
   const observed = await fetchJSON(capURL(item.id,"read") + "?" + settings({x:mark[0],y:mark[1]}));
@@ -284,12 +351,14 @@ function updateFields() {
     pair:"Click the two required locations on the image.",
     point:"Choose the measured source pixel.",
     none:"Click a pixel for a RGB reading.",
+    seam:"Mark the allowed seam band, the single-source painted cluster and the brush edges to protect, then compare the two seam candidates.",
   };
   element("drawing-instructions").textContent = {
     "lead-width":"Mark two endpoints along the visible lead centre. Widths are sampled across that line.",
     "glass-loss":"Choose transmitted light first and reflected light as the second photograph.",
     "repair-compare":"Start on a before photograph and select an after photograph under the same light.",
   }[operation()] || instructions[tool.drawing];
+  if (operation() === "seam-join") return updateSeamFields(tool);
   element("parameter-fields").replaceChildren(...Object.entries(tool.defaults).map(([field, value]) => configureField(field,value)));
   element("advanced").value = "";
   const area = [[84,202],[177,180],[271,118],[360,86],[449,118],[543,180],[636,202],[636,441],[84,441]];
@@ -344,6 +413,86 @@ function updateFields() {
   element("save").disabled = !state.current;
   element("analysis-result").hidden = true;
 }
+function updateSeamFields(tool) {
+  const seam = state.seam;
+  const container = element("parameter-fields");
+  container.replaceChildren();
+  const modeLabel = make("label", "Mark on image");
+  const mode = make("select");
+  mode.append(option("band", "Allowed seam band (polygon)"), option("cluster", "Painted cluster (same source)"), option("stroke", "Fine brush strokes"));
+  mode.value = seam.mode;
+  mode.addEventListener("change", () => { seam.mode = mode.value; element("marks-status").textContent = seamStatus(); });
+  modeLabel.append(mode);
+  const sourceLabel = make("label", "Cluster source capture");
+  const source = make("select");
+  source.append(option("first", "First capture"), option("second", "Second capture"));
+  source.value = seam.source;
+  source.addEventListener("change", () => { seam.source = source.value; seam.preview = null; drawOverlay(); });
+  sourceLabel.append(source);
+  const candidateLabel = make("label", "Preferred seam");
+  const candidate = make("select");
+  candidate.append(option("smooth", "Smooth: smallest brightness step"), option("detail", "Detail: keep cluster/brush original"));
+  candidate.value = seam.candidate;
+  candidate.addEventListener("change", () => { seam.candidate = candidate.value; });
+  candidateLabel.append(candidate);
+  const shift = (key, text) => {
+    const label = make("label", text);
+    const input = make("input");
+    input.type = "number"; input.step = "any"; input.value = tool.defaults[key];
+    input.dataset.seamParam = key;
+    label.append(input);
+    return label;
+  };
+  const addGroup = make("button", "Finish current polygon / stroke");
+  addGroup.type = "button";
+  addGroup.addEventListener("click", () => {
+    if (seam.mode === "cluster") seam.clusters.push([]);
+    if (seam.mode === "stroke") seam.strokes.push([]);
+    element("marks-status").textContent = seamStatus();
+  });
+  container.append(modeLabel, sourceLabel, candidateLabel, shift("shift_x", "Second photo shift x (px)"), shift("shift_y", "Second photo shift y (px)"), addGroup);
+  element("advanced").value = "";
+  const example = {
+    "seam-join": {
+      model: "translation", shift_x: 13, shift_y: 6, candidate: "smooth",
+      band_polygon: [[250, 140], [480, 140], [480, 420], [250, 420]],
+      cluster_polygons: [[[330, 270], [380, 270], [380, 330], [330, 330]]],
+      cluster_source: "first", brush_strokes: [[[255, 300], [328, 300]]],
+    },
+  };
+  configureControlPatches(state.current?.measurement.synthetic ? example["seam-join"] : null);
+  const others = state.captures.filter(item => item.id !== state.current?.id);
+  const extra = element("other-captures");
+  const choice = make("select");
+  choice.id = "secondary";
+  choice.append(option("", "Choose a capture"), ...others.map(x => option(x.id, x.measurement.name)));
+  const reflected = others.find(item => item.measurement.light_mode === "reflected" && item.measurement.stage === state.current?.measurement.stage && item.id !== state.current.id);
+  if (reflected) choice.value = reflected.id;
+  const label = make("label", "Second capture");
+  label.append(choice);
+  extra.replaceChildren(label);
+  element("preview").disabled = !state.current;
+  element("save").disabled = !state.current;
+  element("analysis-result").hidden = true;
+}
+function seamParams() {
+  const seam = state.seam;
+  const params = { model: "translation", candidate: seam.candidate };
+  for (const input of document.querySelectorAll("[data-seam-param]")) {
+    if (input.value !== "") params[input.dataset.seamParam] = Number(input.value);
+  }
+  if (seam.band.length >= 3) params.band_polygon = seam.band;
+  const clusters = seam.clusters.filter(group => Array.isArray(group) && group.length >= 3);
+  if (clusters.length) {
+    params.cluster_polygons = clusters;
+    params.cluster_source = seam.source;
+  }
+  const strokes = seam.strokes.filter(group => Array.isArray(group) && group.length >= 2);
+  if (strokes.length) params.brush_strokes = strokes;
+  const custom = element("advanced").value.trim();
+  if (custom) Object.assign(params, JSON.parse(custom));
+  return params;
+}
 function configureControlPatches(example) {
   const container = element("control-patches");
   container.replaceChildren();
@@ -352,13 +501,23 @@ function configureControlPatches(example) {
   const demo = make("button", "Load exercise positions");
   demo.type = "button";
   demo.addEventListener("click", () => {
-    element("advanced").value = JSON.stringify(example,null,2);
-    element("clear-marks").click();
+    const data = typeof example === "string" ? JSON.parse(example) : example;
+    state.seam = {
+      band: data.band_polygon || [], clusters: (data.cluster_polygons || []).map(g => g.map(p => [...p])),
+      strokes: (data.brush_strokes || []).map(g => g.map(p => [...p])),
+      mode: "band", source: data.cluster_source || "first", candidate: data.candidate || "smooth", preview: null,
+    };
+    element("advanced").value = JSON.stringify(data, null, 2);
+    for (const [key, value] of Object.entries(data)) {
+      const input = document.querySelector(`[data-seam-param="${key}"]`);
+      if (input) input.value = value;
+    }
+    element("marks-status").textContent = seamStatus();
+    drawOverlay();
     notice("Exercise positions loaded.");
   });
   container.append(demo);
 }
-
 function inputForMeasurement(save) {
   const selected = state.current;
   const tool = op();
@@ -366,6 +525,8 @@ function inputForMeasurement(save) {
   const captures = [selected.id];
   if (tool.maximum === 2 && element("secondary")?.value) captures.push(element("secondary").value);
   if (tool.maximum > 2) captures.push(...Array.from(document.querySelectorAll(".timed-choice:checked")).map(item => item.value));
+  if (captures.length < tool.minimum) throw new Error("Select at least " + tool.minimum + " captures.");
+  if (operation() === "seam-join") return { operation: "seam-join", captures, params: seamParams(), save };
   const params = {};
   for (const input of document.querySelectorAll("[data-parameter]")) {
     if (!input.value) continue;
@@ -462,7 +623,18 @@ async function measure(save) {
     element("analysis-title").textContent = report.title;
     metrics(element("analysis-stats"), report.statistics);
     reportData(element("analysis-details"), report);
-    notice(save ? "Finding saved." : "Measurement complete.");
+    if (body.operation === "seam-join" && !save) {
+      state.seam.preview = response;
+      drawOverlay();
+      const cand = report.candidates || [];
+      if (cand.length === 2 && cand[0].seam_x !== cand[1].seam_x) {
+        notice("Two seam candidates ready: smooth at column " + cand[0].seam_x + " or detail at column " + cand[1].seam_x + ". Pick a preferred seam, then preview again or save.");
+      } else {
+        notice("Seam preview ready at column " + report.statistics.seam_column + ".");
+      }
+    } else {
+      notice(save ? "Finding saved." : "Measurement complete.");
+    }
     if (save) {
       await listFindings();
       await showFinding(response.id);
@@ -519,11 +691,84 @@ async function showFinding(id) {
   metrics(element("saved-stats"), data.report.statistics);
   reportData(element("saved-data"), data.report);
   updateEvidenceLinks();
+  setupSeamReview(data);
   paintFindings();
+}
+const seamReview = { endpoints: [], arming: false };
+function setupSeamReview(data) {
+  const box = element("seam-controls");
+  const isSeam = data.operation === "seam-join";
+  box.hidden = !isSeam;
+  seamReview.endpoints = [];
+  seamReview.arming = false;
+  element("seam-transect-status").textContent = "";
+  element("seam-transect-result").replaceChildren();
+  element("seam-readout").textContent = "Click the joined image to read the chosen original capture and its native coordinates. Missing evidence is reported as no evidence.";
+  if (!isSeam) return;
+  for (const id of ["seam-show-line", "seam-show-band", "seam-show-cluster"]) element(id).checked = id === "seam-show-line";
+  paintSeamImage();
+}
+function seamImageURL() {
+  const id = state.active.id;
+  return resURL(id, "join.png") + "?" + settings({
+    seam: element("seam-show-line").checked ? 1 : 0,
+    band: element("seam-show-band").checked ? 1 : 0,
+    cluster: element("seam-show-cluster").checked ? 1 : 0,
+  });
+}
+function paintSeamImage() {
+  if (state.active?.operation !== "seam-join") return;
+  element("saved-image").src = seamImageURL();
+}
+async function seamImageClick(event) {
+  const data = state.active;
+  if (!data || data.operation !== "seam-join") return false;
+  const img = element("saved-image");
+  const bounds = img.getBoundingClientRect();
+  if (!img.naturalWidth || !img.naturalHeight) return true;
+  const x = Math.max(0, Math.min(img.naturalWidth - 1, Math.floor((event.clientX - bounds.left) / bounds.width * img.naturalWidth)));
+  const y = Math.max(0, Math.min(img.naturalHeight - 1, Math.floor((event.clientY - bounds.top) / bounds.height * img.naturalHeight)));
+  if (seamReview.arming) {
+    seamReview.endpoints.push([x, y]);
+    element("seam-transect-status").textContent = "Endpoint " + seamReview.endpoints.length + ": x " + x + " · y " + y;
+    if (seamReview.endpoints.length === 2) {
+      seamReview.arming = false;
+      await runSeamTransect();
+    }
+    return true;
+  }
+  const reading = await fetchJSON(resURL(data.id, "join/point") + "?" + settings({ x, y }));
+  const out = element("seam-readout");
+  if (reading.status === "missing") {
+    out.textContent = "Panel x " + x + ", y " + y + " · 缺证 missing evidence (first valid: " + reading.first_valid + ", second valid: " + reading.second_valid + ").";
+  } else {
+    out.textContent = "Panel x " + x + ", y " + y + " · " + reading.source_capture + " · native x " + reading.native_x + ", y " + reading.native_y + " · RGB " + reading.native_rgb.join(" / ") + (reading.within_cluster ? " · inside protected cluster" : "");
+  }
+  return true;
+}
+async function runSeamTransect() {
+  const data = state.active;
+  const response = await fetchJSON(resURL(data.id, "join/transect"), json({ points: seamReview.endpoints }));
+  const box = element("seam-transect-result");
+  box.replaceChildren();
+  const head = make("p", response.line_status + (response.missing_stations ? " · " + response.missing_stations + " missing station(s)" : ""));
+  box.append(head);
+  for (const range of response.source_ranges) {
+    box.append(make("p", range.source_capture + " · " + range.start_mm + "–" + range.finish_mm + " mm · native (" +
+      range.native_start.map(v => Number(v).toFixed(1)).join(", ") + ") → (" + range.native_finish.map(v => Number(v).toFixed(1)).join(", ") + ")"));
+  }
+  seamReview.endpoints = [];
 }
 function updateEvidenceLinks() {
   const id = state.active?.id;
   if (!id) return;
+  if (state.active.operation === "seam-join") {
+    paintSeamImage();
+    element("download-plate").href = resURL(id,"plate.png");
+    element("download-grid").href = resURL(id,"grid.csv");
+    element("download-table").href = resURL(id,"table.csv") + "?" + settings({name:element("table-choice").value});
+    return;
+  }
   const layer = element("result-layer").value;
   const selected = {layer};
   element("saved-image").src = resURL(id,"view.png") + "?" + settings(selected);
@@ -569,6 +814,14 @@ on("overlay","pointermove",ev => {
   if (point) element("cursor-position").textContent = "x " + point[0] + " · y " + point[1];
 });
 on("overlay","click",ev => pick(ev).catch(err));
+on("saved-image","click",ev => seamImageClick(ev).catch(err));
+for (const id of ["seam-show-line","seam-show-band","seam-show-cluster"]) on(id,"change",paintSeamImage);
+click("seam-transect-start",() => {
+  if (state.active?.operation !== "seam-join") return;
+  seamReview.arming = true;
+  seamReview.endpoints = [];
+  element("seam-transect-status").textContent = "Click the two transect endpoints on the joined image.";
+});
 on("capture-image","load",drawOverlay);
 on("operation","change",() => {resetMarks(); updateFields();});
 on("survey-select","change",ev => {if (ev.target.value) loadSurvey(ev.target.value).catch(err);});

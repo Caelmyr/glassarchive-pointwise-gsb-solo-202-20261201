@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import came, colour, colour_change, cover, contours, inlets, lineaments, mosaic, patch_grid, native_check, objects, optical_quality, panel, quality, reflectance, registration, render, routes, scale, texture, transects, treatment
+from . import came, colour, colour_change, cover, contours, inlets, lineaments, mosaic, patch_grid, native_check, objects, optical_quality, panel, quality, reflectance, registration, render, routes, scale, seam, texture, transects, treatment
 from .store import hash_data, json_text
 from .values import InputError, mapping, record_id, sequence
 
@@ -87,6 +87,8 @@ TOOLS = OrderedDict([
                           {"model":"translation","shift_x":0,"shift_y":0,"minimum_delta":8}, "unusual", "ΔE Lab")),
     ("overlap", Operation("Adjacent fragment overlap", "Repeat examination", 2, 9, "none", mosaic.assemble_survey,
                          {"max_conflict":.12,"feather_px":10}, "uncertain", "linear luma")),
+    ("seam-join", Operation("Vertical seam photo join", "Repeat examination", 2, 2, "seam", seam.join_operation,
+                           {"model":"translation","shift_x":0,"shift_y":0,"candidate":"smooth"}, "seam", "linear luma")),
     ("texture", Operation("Surface microtexture", "Surface detail", 1, 1, "polygon", texture.surface_roughness,
                          {"radius":2.4,"rough_limit":.04}, "ripple", "local luma departure")),
     ("direction", Operation("Paint texture direction", "Surface detail", 1, 1, "polygon", texture.surface_direction,

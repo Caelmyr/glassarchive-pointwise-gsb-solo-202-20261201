@@ -21,6 +21,8 @@ from .operations import TOOLS, compute, known_operation, reproduce
 from .colour import inspect_point
 from .render import LAYERS, PALETTES, inspection_view, png_bytes, result_image
 from .reviews import change_status, review_directory
+from .seam import annotated_join, register_pair
+from .seam_readback import point_readback, transect_readback
 from .spot_sheet import contact_sheet, replay_spots
 from .store import BrokenEvidence, MissingRecord, StaleRecord, WorkspaceStore
 from .values import InputError, boolean, integer, mapping, sequence, text_value
@@ -248,6 +250,40 @@ def create_app(data_root=None):
         result = store.find_result(result_id)
         arrays = store.load_result_arrays(result)
         return jsonify(layers=[key for key in arrays if key in LAYERS and arrays[key].dtype.kind == "b"])
+
+    @app.get("/api/results/<result_id>/join.png")
+    def seam_join_view(result_id):
+        result = store.find_result(result_id)
+        handles = store.verify_result_sources(result)
+        frames = [store.load_frame(handle) for handle in handles]
+        pair = register_pair(frames[0], frames[1], result.params)
+        arrays = store.load_result_arrays(result)
+        toggles = request.args
+        data = annotated_join(
+            pair, arrays,
+            show_seam=toggles.get("seam", "1") != "0",
+            show_band=toggles.get("band") == "1",
+            show_cluster=toggles.get("cluster") == "1",
+        )
+        response = make_response(data)
+        response.mimetype = "image/png"
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/api/results/<result_id>/join/point")
+    def seam_join_point(result_id):
+        result = store.find_result(result_id)
+        return jsonify(point_readback(store, result, request.args.get("x"), request.args.get("y")))
+
+    @app.post("/api/results/<result_id>/join/transect")
+    def seam_join_transect(result_id):
+        result = store.find_result(result_id)
+        data = payload()
+        points = data.get("points")
+        if not isinstance(points, list) or len(points) != 2:
+            raise InputError("Mark the two endpoints of one short transect.")
+        coords = [tuple(float(v) for v in item) for item in points]
+        return jsonify(transect_readback(store, result, coords))
 
     @app.post("/api/results/<result_id>/reproduce")
     def evidence_reproduce(result_id):
