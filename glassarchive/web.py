@@ -21,9 +21,10 @@ from .operations import TOOLS, compute, known_operation, reproduce
 from .colour import inspect_point
 from .render import LAYERS, PALETTES, inspection_view, png_bytes, result_image
 from .reviews import change_status, review_directory
+from . import reshoot
 from .spot_sheet import contact_sheet, replay_spots
 from .store import BrokenEvidence, MissingRecord, StaleRecord, WorkspaceStore
-from .values import InputError, boolean, integer, mapping, sequence, text_value
+from .values import InputError, boolean, integer, mapping, record_id, sequence, text_value
 
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -350,6 +351,82 @@ def create_app(data_root=None):
         spots = store.spot_readings(capture_id)
         return jsonify(replay_spots(store.load_frame(capture), spots))
 
+    @app.post("/api/captures/<capture_id>/reshoot/preview")
+    def reshoot_preview(capture_id):
+        handle = store.find_capture(capture_id)
+        frame = store.load_frame(handle)
+        return jsonify(reshoot.plan_reshoot(frame, payload()))
+
+    @app.post("/api/captures/<capture_id>/reshoot")
+    def reshoot_create(capture_id):
+        handle = store.find_capture(capture_id)
+        frame = store.load_frame(handle)
+        data = payload()
+        plan = reshoot.plan_reshoot(frame, data)
+        choice = data.get("choice", "precision")
+        if choice not in reshoot.PLAN_REASONS:
+            raise InputError("Choose the precision or margin layout.")
+        selection = plan[f"{choice}_choice"]
+        if selection is None:
+            raise InputError("No tag triple satisfies the frame and gap containment requirements.")
+        issued = {
+            "choice": choice,
+            "selection": selection,
+            "ruler_points": plan["ruler_points"],
+            "gap_polygon": plan["gap_polygon"],
+            "native_frame_px": plan["statistics"]["native_frame_px"],
+            "neighbourhood_px": plan["statistics"]["neighbourhood_px"],
+            "maximum_relative_error": plan["statistics"]["maximum_relative_error"],
+            "scale_length_tolerance": plan["statistics"]["scale_length_tolerance"],
+            "error_budget": selection["error_budget"],
+            "legend": plan["legend"],
+        }
+        issued["pixel_ranges"] = reshoot.plan_pixel_ranges(issued)
+        title = text_value(data.get("title", ""), "Reshoot job title", 100)
+        job = store.create_reshoot(handle.workspace_id, capture_id, title, issued)
+        return jsonify(job), 201
+
+    @app.get("/api/workspaces/<workspace_id>/reshoots")
+    def reshoot_list(workspace_id):
+        return jsonify(reshoots=store.list_reshoots(workspace_id))
+
+    @app.get("/api/reshoots/<reshoot_id>")
+    def reshoot_read(reshoot_id):
+        return jsonify(store.find_reshoot(reshoot_id))
+
+    @app.get("/api/reshoots/<reshoot_id>/plan.png")
+    def reshoot_plan_image(reshoot_id):
+        job = store.find_reshoot(reshoot_id)
+        frame = store.load_frame(store.find_capture(job["capture_id"]))
+        plane = reshoot.annotate_plan(frame.rgb, job["plan"])
+        return image_response(plane)
+
+    @app.post("/api/reshoots/<reshoot_id>/acceptance")
+    def reshoot_acceptance(reshoot_id):
+        job = store.find_reshoot(reshoot_id)
+        data = payload()
+        return_capture = store.find_capture(
+            record_id(data.get("return_capture_id"), "Return capture"), job["workspace_id"]
+        )
+        revision = integer(data.get("revision", job["revision"]), "Reshoot job revision", 1, 100000)
+        acceptance = reshoot.evaluate_return(store, job, return_capture, data)
+        updated = store.update_reshoot_acceptance(job["id"], return_capture.id, acceptance, revision)
+        return jsonify(updated), 201
+
+    @app.get("/api/reshoots/<reshoot_id>/acceptance.png")
+    def reshoot_acceptance_image(reshoot_id):
+        job = store.find_reshoot(reshoot_id)
+        if not job["return_capture_id"] or not job["acceptance"]:
+            raise MissingRecord("This reshoot job has no evaluated return frame yet.")
+        frame = store.load_frame(store.find_capture(job["return_capture_id"]))
+        plane = reshoot.annotate_acceptance(frame.rgb, job["acceptance"])
+        return image_response(plane)
+
+    @app.get("/api/reshoots/<reshoot_id>/record.json")
+    def reshoot_record(reshoot_id):
+        job = store.find_reshoot(reshoot_id)
+        encoded = json.dumps(job, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+        return download(encoded, "application/json", f"reshoot-{reshoot_id[:8]}.json")
 
     return app
 

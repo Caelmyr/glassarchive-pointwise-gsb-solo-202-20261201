@@ -39,6 +39,7 @@
       <nav class="tabs" aria-label="Workbench views">
         <button id="measure-tab" aria-current="page">Measure</button>
         <button id="results-tab">Saved findings <span id="result-count"></span></button>
+        <button id="reshoot-tab">Came gap reshoot</button>
         <button id="exchange-tab">Exchange</button>
       </nav>
       <section id="measure-panel">
@@ -93,6 +94,55 @@
             <label>Table<select id="table-choice"></select></label><a id="download-table">Download table</a>
           </div>
         </article>
+      </section>
+      <section id="reshoot-panel" hidden>
+        <section class="section-head">
+          <h2>Came gap supplementary capture</h2>
+          <p>Mark the gap, the two fixed ruler points and the placed locating tags on the old reflected plate, then choose one three-tag layout and its native camera frame.</p>
+        </section>
+        <div class="reshoot-layout">
+          <form id="reshoot-form" class="reshoot-controls">
+            <h3>1 · Marked evidence on the old plate</h3>
+            <div class="reshoot-marks" id="reshoot-mark-buttons">
+              <button type="button" data-mark="gap" class="mark-active">Gap polygon</button>
+              <button type="button" data-mark="ruler">Ruler endpoints (2)</button>
+              <button type="button" data-mark="tags">Locating tags</button>
+              <button type="button" id="reshoot-clear">Clear marks</button>
+            </div>
+            <p id="reshoot-mark-status" class="hint"></p>
+            <h3>2 · Camera and declared error budget</h3>
+            <div class="form-columns">
+              <label>Native frame width (px)<input id="rs-frame-w" type="number" min="8" max="2048" value="400" required></label>
+              <label>Native frame height (px)<input id="rs-frame-h" type="number" min="8" max="2048" value="340" required></label>
+              <label>Tag neighbourhood radius (px)<input id="rs-neighbour" type="number" min="0" max="60" step="any" value="10"></label>
+              <label>Old plate localisation error (px)<input id="rs-old-err" type="number" min="0" max="30" step="any" value="1"></label>
+              <label>Return point localisation error (px)<input id="rs-new-err" type="number" min="0" max="30" step="any" value="1.5"></label>
+              <label>Cross-scale length tolerance (fraction)<input id="rs-scale-tol" type="number" min="0" max="1" step="any" value="0.01"></label>
+              <label>Maximum acceptable relative error<input id="rs-max-rel" type="number" min="0.00001" max="1" step="any" value="0.08"></label>
+              <label>Job title<input id="rs-title" maxlength="100" value="Central came gap retake"></label>
+            </div>
+            <div class="tool-actions">
+              <button type="button" id="reshoot-preview">Evaluate tag triples</button>
+            </div>
+            <div id="reshoot-choices" hidden>
+              <h3>3 · Choose one three-tag layout</h3>
+              <div id="reshoot-options" class="reshoot-options"></div>
+              <button type="button" id="reshoot-issue" class="primary">Issue this three-tag plan</button>
+            </div>
+            <p id="reshoot-notice" class="hint" aria-live="polite"></p>
+          </form>
+          <div class="reshoot-stage">
+            <div class="image-stage" id="reshoot-stage">
+              <p id="reshoot-empty">Open a survey and select the old reflected photograph.</p>
+              <div id="reshoot-figure" hidden><img id="reshoot-image" alt="Old reflected plate with reshoot marks"><canvas id="reshoot-overlay"></canvas></div>
+            </div>
+            <div class="reshoot-jobs">
+              <h3>Issued reshoot jobs and acceptance</h3>
+              <div id="reshoot-job-list"></div>
+              <div id="reshoot-job-detail" hidden></div>
+            </div>
+          </div>
+        </div>
       </section>
       <section id="exchange-panel" hidden>
         <section class="section-head"><h2>Evidence exchange</h2><p>Package selected findings with their source photographs for a field handoff.</p></section>
@@ -152,6 +202,13 @@
     <label>Notes<input name="notes" maxlength="500"></label>
     <label>Radius (px)<input name="radius" type="number" min="0" max="30" value="0"></label>
     <div class="dialog-actions"><button type="button" data-close="spot-dialog">Cancel</button><button type="submit" class="primary">Save reading</button></div>
+  </form></dialog>
+  <dialog id="acceptance-dialog"><form id="acceptance-form">
+    <h2>Return frame acceptance</h2>
+    <label>Returned native-frame capture<select id="accept-capture" required></select></label>
+    <p class="hint">Enter each tag as read on the returned native frame, or mark it cropped. A cropped tag keeps the job pending even when the gap was shot in full.</p>
+    <div id="accept-tags"></div>
+    <div class="dialog-actions"><button type="button" data-close="acceptance-dialog">Cancel</button><button type="submit" class="primary">Re-check return frame</button></div>
   </form></dialog>
 </body>
 </html>

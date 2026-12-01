@@ -1,7 +1,8 @@
 "use strict";
 
 const element = id => document.getElementById(id);
-const state = { workspaces: [], captures: [], survey: null, current: null, spots: [], tools: {}, points: [], pixel: null, results: [], active: null, tab: "measure", batch: null };
+const state = { workspaces: [], captures: [], survey: null, current: null, spots: [], tools: {}, points: [], pixel: null, results: [], active: null, tab: "measure", batch: null,
+  reshoot: { mode: "gap", gap: [], ruler: [], tags: [], preview: null, choice: "precision", jobs: [], job: null } };
 const labels = {
   minimum_cover:"Required coverage", min_coverage:"Required scale support",
   minimum_support:"Required image support", blue_trace_threshold:"Blue trace-cue threshold",
@@ -25,7 +26,7 @@ const palettes = {
   gray:"linear-gradient(90deg,#161719,#f8f8f8)",
   moss:"linear-gradient(90deg,#0a181a,#167053,#abc069,#f9efa7)",
 };
-const tabs = ["measure", "results", "exchange"];
+const tabs = ["measure", "results", "reshoot", "exchange"];
 
 const fetchJSON = async (url, opts = {}) => {
   const response = await fetch(url, opts);
@@ -102,9 +103,10 @@ async function loadSurvey(id, selected) {
   element("upload-capture").disabled = false;
   element("saved-detail").hidden = true;
   resetMarks();
+  resetReshootMarks();
   paintCaptures();
   if (state.captures.length) {
-    await selectCapture(state.captures.find(item => item.id === selected) || state.captures[0]);
+    await selectCapture(state.captures.find(item => item.id === selected) || state.captures[0], Boolean(selected));
   } else {
     element("download-native-photo").hidden = true;
     element("figure").hidden = true;
@@ -139,7 +141,7 @@ function paintCaptures() {
   });
   element("capture-list").replaceChildren(...list);
 }
-async function selectCapture(item) {
+async function selectCapture(item, keepTab = false) {
   state.current = item;
   resetMarks();
   paintCaptures();
@@ -151,8 +153,8 @@ async function selectCapture(item) {
   element("empty-view").hidden = true;
   element("figure").hidden = false;
   updateFields();
-  showTab("measure");
-  await Promise.all([paintView(), listSpots()]);
+  if (!keepTab) showTab("measure");
+  await Promise.all([paintView(), listSpots(), paintReshootView()]);
   remember();
 }
 async function paintView() {
@@ -563,13 +565,25 @@ async function saveDownload(response, name) {
 }
 const on = (id,event,handler) => element(id).addEventListener(event,handler);
 const click = (id,action) => on(id,"click",() => Promise.resolve().then(action).catch(err));
-const submit = (id,action) => on(id,"submit",ev => {ev.preventDefault(); Promise.resolve().then(action).catch(err);});
+const submit = (id,action) => on(id,"submit",ev => {ev.preventDefault(); Promise.resolve().then(() => action(ev)).catch(err);});
 on("overlay","pointermove",ev => {
   const point = pointer(ev);
   if (point) element("cursor-position").textContent = "x " + point[0] + " · y " + point[1];
 });
 on("overlay","click",ev => pick(ev).catch(err));
 on("capture-image","load",drawOverlay);
+on("reshoot-image","load",drawReshootOverlay);
+on("reshoot-overlay","click",ev => { try { pickReshootPoint(ev); } catch (e) { err(e); }});
+document.querySelectorAll("#reshoot-mark-buttons [data-mark]").forEach(button => {
+  button.addEventListener("click", () => {
+    state.reshoot.mode = button.dataset.mark;
+    document.querySelectorAll("#reshoot-mark-buttons [data-mark]").forEach(b => b.classList.toggle("mark-active", b === button));
+  });
+});
+click("reshoot-clear", resetReshootMarks);
+click("reshoot-preview", previewReshoot);
+click("reshoot-issue", issueReshoot);
+submit("acceptance-form", submitAcceptance);
 on("operation","change",() => {resetMarks(); updateFields();});
 on("survey-select","change",ev => {if (ev.target.value) loadSurvey(ev.target.value).catch(err);});
 on("view-style","change",() => paintView().catch(err));
@@ -587,7 +601,13 @@ click("open-demo",async () => {
 click("new-survey",() => element("survey-dialog").showModal());
 click("upload-capture",() => element("upload-dialog").showModal());
 click("save-spot",() => element("spot-dialog").showModal());
-for (const key of tabs) click(key + "-tab",() => showTab(key));
+for (const key of tabs) click(key + "-tab", async () => {
+  showTab(key);
+  if (key === "reshoot") {
+    await paintReshootView();
+    await listReshootJobs();
+  }
+});
 for (const button of document.querySelectorAll("[data-close]")) button.addEventListener("click",() => element(button.dataset.close).close());
 click("preview",() => measure(false));
 click("save",() => measure(true));
@@ -675,6 +695,355 @@ click("restore-exchange",async () => {
   await loadSurvey(data.survey.id);
   notice("Restored " + data.results + " findings for independent review.");
 });
+// ---------------------------------------------------------------------------
+// Came gap reshoot: planning, one three-tag issue, return-frame acceptance
+// ---------------------------------------------------------------------------
+const reshootURL = (suffix = "") => "/api/reshoots/" + (state.reshoot.job?.id ? state.reshoot.job.id + (suffix ? "/" + suffix : "") : "");
+
+function resetReshootMarks() {
+  state.reshoot.gap = [];
+  state.reshoot.ruler = [];
+  state.reshoot.tags = [];
+  state.reshoot.preview = null;
+  state.reshoot.choice = "precision";
+  element("reshoot-choices").hidden = true;
+  element("reshoot-notice").textContent = "";
+  updateReshootMarkStatus();
+  drawReshootOverlay();
+}
+
+function updateReshootMarkStatus() {
+  const r = state.reshoot;
+  element("reshoot-mark-status").textContent =
+    `Gap ${r.gap.length} pts · ruler ${r.ruler.length}/2 · tags ${r.tags.length}`;
+}
+
+async function paintReshootView() {
+  const item = state.current;
+  if (!item) {
+    element("reshoot-figure").hidden = true;
+    element("reshoot-empty").hidden = false;
+    return;
+  }
+  element("reshoot-empty").hidden = true;
+  element("reshoot-figure").hidden = false;
+  element("reshoot-image").src = capURL(item.id, "view.png") + "?view=original";
+  drawReshootOverlay();
+}
+
+function drawReshootOverlay() {
+  const canvas = element("reshoot-overlay");
+  const item = state.current;
+  if (!item) return;
+  canvas.width = item.width;
+  canvas.height = item.height;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const r = state.reshoot;
+  const dot = (x, y, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(2.5, canvas.width / 180), 0, 2 * Math.PI);
+    ctx.fill();
+  };
+  const stroke = (points, color, close, width) => {
+    if (points.length < 2) return;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width || Math.max(1.5, canvas.width / 300);
+    ctx.beginPath();
+    ctx.moveTo(points[0][0], points[0][1]);
+    for (const [x, y] of points.slice(1)) ctx.lineTo(x, y);
+    if (close) ctx.closePath();
+    ctx.stroke();
+  };
+  if (r.gap.length) {
+    stroke(r.gap, "#f67271", r.gap.length >= 3);
+    r.gap.forEach(([x, y]) => dot(x, y, "#f67271"));
+  }
+  if (r.ruler.length) {
+    stroke(r.ruler, "#9af597", false, 2.5);
+    r.ruler.forEach(([x, y]) => dot(x, y, "#9af597"));
+  }
+  r.tags.forEach(([x, y], i) => {
+    dot(x, y, "#fac86f");
+    ctx.fillStyle = "#fac86f";
+    ctx.font = `${Math.max(11, canvas.width / 55)}px sans-serif`;
+    ctx.fillText(String(i + 1), x + 6, y - 6);
+  });
+  const selection = r.preview?.[r.choice + "_choice"];
+  if (selection) {
+    stroke(selection.triangle, "#fac86f", true, 2);
+    const rect = selection.frame.rectangle;
+    stroke(rect, "#67c4ee", true, 3);
+  }
+}
+
+function reshootPointer(event) {
+  const bounds = element("reshoot-overlay").getBoundingClientRect();
+  const item = state.current;
+  if (!item || !bounds.width || !bounds.height) return null;
+  const x = Math.max(0, Math.min(item.width - 1, Math.floor((event.clientX - bounds.left) * item.width / bounds.width)));
+  const y = Math.max(0, Math.min(item.height - 1, Math.floor((event.clientY - bounds.top) * item.height / bounds.height)));
+  return [x, y];
+}
+
+function pickReshootPoint(event) {
+  const mark = reshootPointer(event);
+  if (!mark) return;
+  const r = state.reshoot;
+  if (r.mode === "gap") {
+    if (r.gap.length >= 48) return notice("The gap polygon already has 48 vertices.");
+    r.gap.push(mark);
+  } else if (r.mode === "ruler") {
+    if (r.ruler.length >= 2) r.ruler = [];
+    r.ruler.push(mark);
+  } else if (r.tags.length < 14) {
+    r.tags.push(mark);
+  }
+  r.preview = null;
+  element("reshoot-choices").hidden = true;
+  updateReshootMarkStatus();
+  drawReshootOverlay();
+}
+
+function reshootBody() {
+  const r = state.reshoot;
+  return {
+    gap_polygon: r.gap,
+    ruler_points: r.ruler,
+    tag_candidates: r.tags.map((point, i) => ({label: "T" + (i + 1), point})),
+    camera_native_frame: {
+      width: Number(element("rs-frame-w").value),
+      height: Number(element("rs-frame-h").value),
+    },
+    neighbourhood_px: Number(element("rs-neighbour").value),
+    old_plate_localisation_px: Number(element("rs-old-err").value),
+    return_localisation_px: Number(element("rs-new-err").value),
+    scale_length_tolerance: Number(element("rs-scale-tol").value),
+    maximum_relative_error: Number(element("rs-max-rel").value),
+  };
+}
+
+function validateReshootMarks() {
+  const r = state.reshoot;
+  if (r.gap.length < 3) throw new Error("Mark the gap polygon with at least three vertices.");
+  if (r.ruler.length !== 2) throw new Error("Mark the two fixed ruler endpoints.");
+  if (r.tags.length < 3) throw new Error("Mark at least three placed locating tags.");
+}
+
+async function previewReshoot() {
+  if (!state.current) throw new Error("Select the old reflected photograph first.");
+  validateReshootMarks();
+  const data = await fetchJSON(capURL(state.current.id, "reshoot/preview"), json(reshootBody()));
+  state.reshoot.preview = data;
+  const stats = data.statistics;
+  const noticeEl = element("reshoot-notice");
+  if (!stats.feasible_triples) {
+    element("reshoot-choices").hidden = true;
+    noticeEl.textContent = "No tag triple fits the native frame while enclosing the gap. Add wider-spaced tags or a larger native frame.";
+    drawReshootOverlay();
+    return;
+  }
+  noticeEl.textContent = `${stats.feasible_triples} of ${stats.triples_evaluated} triples are feasible; ` +
+    `${stats.triples_within_error_limit} meet the relative-error limit.`;
+  paintReshootChoices(data);
+  element("reshoot-choices").hidden = false;
+  drawReshootOverlay();
+}
+
+function choiceCard(plan, kind) {
+  const card = make("label", undefined, "reshoot-option");
+  if (kind === state.reshoot.choice) card.classList.add("selected");
+  const budget = plan.error_budget;
+  card.append(
+    make("strong", kind === "precision" ? "Precision layout · most accurate ruler" : "Margin layout · most camera edge room"),
+    make("span", "Tags " + plan.tags.map(t => t.label).join(" · ")),
+  );
+  const metricsBox = make("div", undefined, "metrics");
+  for (const [name, value] of [
+    ["guaranteed relative error", budget.guaranteed_relative_error],
+    ["position bound (px)", budget.position_difference_bound_px],
+    ["position bound (mm)", budget.position_difference_bound_mm],
+    ["edge margin (px)", plan.frame.minimum_edge_margin_px],
+    ["gap inside triangle", plan.gap_inside_triangle],
+    ["meets error limit", plan.meets_error_limit],
+  ]) {
+    const cell = make("div", undefined, "metric");
+    cell.append(make("strong", valueLabel(value)), make("small", name));
+    metricsBox.append(cell);
+  }
+  card.append(metricsBox);
+  const radio = make("input");
+  radio.type = "radio";
+  radio.name = "reshoot-choice";
+  radio.checked = kind === state.reshoot.choice;
+  radio.addEventListener("change", () => {
+    state.reshoot.choice = kind;
+    document.querySelectorAll(".reshoot-option").forEach(el => el.classList.remove("selected"));
+    card.classList.add("selected");
+    drawReshootOverlay();
+  });
+  card.prepend(radio);
+  return card;
+}
+
+function paintReshootChoices(data) {
+  const box = element("reshoot-options");
+  box.replaceChildren(choiceCard(data.precision_choice, "precision"), choiceCard(data.margin_choice, "margin"));
+}
+
+async function issueReshoot() {
+  if (!state.reshoot.preview) throw new Error("Evaluate the tag triples first.");
+  const body = reshootBody();
+  body.choice = state.reshoot.choice;
+  body.title = element("rs-title").value || "Came gap reshoot";
+  const job = await fetchJSON(capURL(state.current.id, "reshoot"), json(body));
+  element("reshoot-notice").textContent = "Plan issued with three tags and one native frame. The job stays open until the return frame passes acceptance.";
+  resetReshootMarks();
+  await listReshootJobs();
+  await showReshootJob(job.id);
+}
+
+async function listReshootJobs() {
+  if (!state.survey) return;
+  const data = await fetchJSON(surveyURL("reshoots"));
+  state.reshoot.jobs = data.reshoots;
+  const list = element("reshoot-job-list");
+  if (!data.reshoots.length) {
+    list.replaceChildren(make("p", "No reshoot jobs issued in this survey.", "hint"));
+    return;
+  }
+  list.replaceChildren(...data.reshoots.map(job => {
+    const button = make("button");
+    const status = job.acceptance?.status || "pending";
+    const badge = make("span", status, "job-status " + status);
+    button.append(make("strong", job.title), badge,
+      make("small", longDate(job.created_at) + " · " + job.plan.selection.tags.map(t => t.label).join(", ")));
+    button.addEventListener("click", () => showReshootJob(job.id).catch(err));
+    return button;
+  }));
+}
+
+async function showReshootJob(id) {
+  const job = await fetchJSON("/api/reshoots/" + id);
+  state.reshoot.job = job;
+  const detail = element("reshoot-job-detail");
+  detail.hidden = false;
+  const plan = job.plan;
+  const budget = plan.error_budget;
+  const currentStatus = job.acceptance?.status || "pending";
+  const badge = make("span", currentStatus, "job-status " + currentStatus);
+  const img = make("img");
+  img.alt = "Issued plan over the old plate";
+  img.src = "/api/reshoots/" + id + "/plan.png";
+  const stat = (name, value) => {
+    const cell = make("div", undefined, "metric");
+    cell.append(make("strong", valueLabel(value)), make("small", name));
+    return cell;
+  };
+  const metricsBox = make("div", undefined, "metrics");
+  metricsBox.append(
+    stat("status", job.acceptance?.status || "pending"),
+    stat("native frame (px)", plan.native_frame_px.join(" × ")),
+    stat("guaranteed relative error", budget.guaranteed_relative_error),
+    stat("position bound (px)", budget.position_difference_bound_px),
+    stat("edge margin (px)", plan.selection.frame.minimum_edge_margin_px),
+    stat("revision", job.revision),
+  );
+  const ranges = make("p", "Old plate pixel ranges · gap " +
+    JSON.stringify(plan.pixel_ranges.gap_window) + " · native frame " + JSON.stringify(plan.pixel_ranges.native_frame_window), "hint");
+  const links = make("div", undefined, "downloads");
+  const record = make("a", "Download job record (JSON)");
+  record.href = "/api/reshoots/" + id + "/record.json";
+  links.append(record);
+  if (job.acceptance) {
+    const accImg = make("img");
+    accImg.alt = "Return frame acceptance overlay";
+    accImg.src = "/api/reshoots/" + id + "/acceptance.png";
+    const accText = make("p", "Acceptance: " + job.acceptance.status +
+      (job.acceptance.reasons.length ? " · " + job.acceptance.reasons.join(", ") : "") +
+      " · fit residuals " + valueLabel(job.acceptance.fit_residuals_px) + " px (do not reduce the propagated bound)", "hint");
+    const retRanges = make("p", "Return pixel range " + JSON.stringify(job.acceptance.return_pixel_ranges.frame) +
+      " · measured pixels " + job.acceptance.return_pixel_ranges.measured_pixels, "hint");
+    detail.replaceChildren(make("h3", job.title), badge, img, metricsBox, ranges, accImg, accText, retRanges, links);
+  } else {
+    const acceptButton = make("button", "Re-check a returned native frame", "primary");
+    acceptButton.addEventListener("click", () => openAcceptanceDialog(job).catch(err));
+    detail.replaceChildren(make("h3", job.title), badge, img, metricsBox, ranges, acceptButton, links);
+  }
+  paintAcceptanceCaptureChoice();
+}
+
+function paintAcceptanceCaptureChoice() {
+  const select = element("accept-capture");
+  select.replaceChildren(option("", "Choose the returned capture"),
+    ...state.captures.map(item => option(item.id, item.measurement.name + " · " + item.width + "×" + item.height)));
+}
+
+async function openAcceptanceDialog(job) {
+  if (state.survey) {
+    const data = await fetchJSON("/api/workspaces/" + state.survey.id);
+    state.captures = data.captures;
+  }
+  paintAcceptanceCaptureChoice();
+  const box = element("accept-tags");
+  box.replaceChildren(...job.plan.selection.tags.map((tag, i) => {
+    const row = make("div", undefined, "accept-tag-row");
+    const xLabel = make("label", `Tag ${i + 1} (${tag.label}) x`);
+    const xInput = document.createElement("input");
+    xInput.type = "number";
+    xInput.min = "0";
+    xInput.step = "any";
+    xInput.dataset.tag = String(i);
+    xInput.dataset.axis = "x";
+    xLabel.append(xInput);
+    const yLabel = make("label", "y");
+    const yInput = document.createElement("input");
+    yInput.type = "number";
+    yInput.min = "0";
+    yInput.step = "any";
+    yInput.dataset.tag = String(i);
+    yInput.dataset.axis = "y";
+    yLabel.append(yInput);
+    const cropLabel = make("label", "Cropped");
+    const crop = document.createElement("input");
+    crop.type = "checkbox";
+    crop.dataset.tag = String(i);
+    crop.dataset.crop = "";
+    cropLabel.append(crop);
+    row.append(xLabel, yLabel, cropLabel);
+    return row;
+  }));
+  element("acceptance-dialog").showModal();
+}
+
+async function submitAcceptance(event) {
+  event.preventDefault();
+  const job = state.reshoot.job;
+  const captureId = element("accept-capture").value;
+  if (!captureId) throw new Error("Choose the returned native-frame capture.");
+  const observed_tags = [];
+  for (let i = 0; i < job.plan.selection.tags.length; i += 1) {
+    const crop = document.querySelector(`[data-tag="${i}"][data-crop]`).checked;
+    if (crop) {
+      observed_tags.push({tag_index: i, cropped: true});
+      continue;
+    }
+    const x = document.querySelector(`[data-tag="${i}"][data-axis="x"]`).value;
+    const y = document.querySelector(`[data-tag="${i}"][data-axis="y"]`).value;
+    if (x === "" || y === "") throw new Error(`Enter both coordinates for tag ${i + 1}, or mark it cropped.`);
+    observed_tags.push({tag_index: i, point: [Number(x), Number(y)]});
+  }
+  const updated = await fetchJSON("/api/reshoots/" + job.id + "/acceptance",
+    json({return_capture_id: captureId, revision: job.revision, observed_tags}));
+  element("acceptance-dialog").close();
+  await listReshootJobs();
+  await showReshootJob(updated.id);
+  notice(updated.acceptance.status === "accepted"
+    ? "Return frame accepted: all tags read, gap covered and the declared budget holds."
+    : "Return frame kept pending: " + updated.acceptance.reasons.join(", "));
+}
+
 async function boot() {
   const toolData = await fetchJSON("/api/tools");
   setTools(toolData.tools);

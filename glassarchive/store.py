@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS spot(
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS spots_by_capture ON spot(capture_id);
+CREATE TABLE IF NOT EXISTS reshoot(
+  id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspace(id),
+  capture_id TEXT NOT NULL REFERENCES capture(id), title TEXT NOT NULL,
+  plan TEXT NOT NULL, acceptance TEXT, return_capture_id TEXT,
+  revision INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reshoots_by_workspace ON reshoot(workspace_id);
 """
 
 
@@ -67,6 +74,7 @@ class BrokenEvidence(OSError):
 OPERATIONS_RESULT_LIMIT = 96
 CAPTURE_LIMIT = 36
 SPOT_LIMIT = 200
+RESHOOT_LIMIT = 24
 WORKSPACE_LIMIT = 100
 FRAME_BLOB_LIMIT = 42 * 1024**2
 RESULT_BLOB_LIMIT = 35 * 1024**2
@@ -463,3 +471,69 @@ class WorkspaceStore:
         with closing(self.connect()) as conn:
             rows = conn.execute("SELECT * FROM review WHERE result_id=? ORDER BY revision", (result.id,)).fetchall()
         return [dict(row) for row in rows]
+
+    def list_reshoots(self, workspace_id):
+        key = record_id(workspace_id, "survey")
+        self.find_workspace(key)
+        with closing(self.connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM reshoot WHERE workspace_id=? ORDER BY created_at DESC,id", (key,)
+            ).fetchall()
+        return [self._reshoot_public(row) for row in rows]
+
+    @staticmethod
+    def _reshoot_public(row):
+        return {
+            "id": row["id"],
+            "workspace_id": row["workspace_id"],
+            "capture_id": row["capture_id"],
+            "title": row["title"],
+            "plan": json.loads(row["plan"]),
+            "acceptance": json.loads(row["acceptance"]) if row["acceptance"] else None,
+            "return_capture_id": row["return_capture_id"],
+            "revision": row["revision"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def find_reshoot(self, reshoot_id, workspace_id=None):
+        key = record_id(reshoot_id, "reshoot")
+        with closing(self.connect()) as conn:
+            row = conn.execute("SELECT * FROM reshoot WHERE id=?", (key,)).fetchone()
+        if row is None or (workspace_id is not None and row["workspace_id"] != workspace_id):
+            raise MissingRecord("This reshoot job no longer exists.")
+        return self._reshoot_public(row)
+
+    def create_reshoot(self, workspace_id, capture_id, title, plan):
+        workspace_key = record_id(workspace_id, "survey")
+        self.find_workspace(workspace_key)
+        capture = self.find_capture(capture_id, workspace_key)
+        stamp = now_iso()
+        identity = uuid4().hex
+        with self.transaction() as conn:
+            count = conn.execute(
+                "SELECT count(*) FROM reshoot WHERE workspace_id=?", (workspace_key,)
+            ).fetchone()[0]
+            if count >= RESHOOT_LIMIT:
+                raise InputError("This survey has reached its reshoot job limit.")
+            conn.execute(
+                "INSERT INTO reshoot (id,workspace_id,capture_id,title,plan,acceptance,return_capture_id,"
+                "revision,created_at,updated_at) VALUES (?,?,?,?,?,NULL,NULL,1,?,?)",
+                (identity, workspace_key, capture.id, title, json_text(plan), stamp, stamp),
+            )
+        return self.find_reshoot(identity)
+
+    def update_reshoot_acceptance(self, reshoot_id, return_capture_id, acceptance, expected_revision):
+        key = record_id(reshoot_id, "reshoot")
+        stamp = now_iso()
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE reshoot SET acceptance=?,return_capture_id=?,revision=revision+1,updated_at=? "
+                "WHERE id=? AND revision=?",
+                (json_text(acceptance), return_capture_id, stamp, key, expected_revision),
+            )
+            if not cursor.rowcount:
+                if not conn.execute("SELECT 1 FROM reshoot WHERE id=?", (key,)).fetchone():
+                    raise MissingRecord("This reshoot job no longer exists.")
+                raise StaleRecord("The reshoot job changed after this page opened. Reload it first.")
+        return self.find_reshoot(key)

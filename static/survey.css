@@ -180,6 +180,36 @@ dialog form { display: grid; gap: 10px; }
 dialog h2 { font-size: 1.2rem; }
 .dialog-actions { justify-content: flex-end; margin-bottom: 0; }
 .form-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; }
+.reshoot-layout { display: grid; grid-template-columns: minmax(290px, 360px) minmax(0, 1fr); gap: 16px; padding: 0 17px 18px; }
+.reshoot-controls { border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: grid; gap: 10px; align-content: start; }
+.reshoot-controls h3 { margin: 4px 0 2px; }
+.reshoot-marks { display: flex; flex-wrap: wrap; gap: 6px; }
+.reshoot-marks button { min-height: 31px; font-size: .78rem; padding: 5px 9px; }
+.reshoot-marks .mark-active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.hint { font-size: .78rem; color: var(--muted); line-height: 1.45; }
+.reshoot-stage { display: grid; gap: 12px; min-width: 0; }
+#reshoot-stage { min-height: 300px; }
+#reshoot-figure { position: relative; width: fit-content; max-width: 100%; line-height: 0; }
+#reshoot-image { display: block; max-width: 100%; max-height: 60vh; height: auto; border-radius: 3px; }
+#reshoot-overlay { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+.reshoot-options { display: grid; gap: 8px; margin: 6px 0 10px; }
+.reshoot-option { border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: grid; gap: 6px; cursor: pointer; background: #fffefa; }
+.reshoot-option.selected { border-color: var(--accent); background: var(--accent-soft); }
+.reshoot-option .metrics { margin: 0; }
+.reshoot-jobs { border: 1px solid var(--line); border-radius: 10px; padding: 12px; display: grid; gap: 8px; align-content: start; }
+#reshoot-job-list { display: grid; gap: 6px; }
+#reshoot-job-list button { justify-content: flex-start; text-align: left; font-size: .82rem; }
+.job-status { font-size: .72rem; font-weight: 700; border-radius: 99px; padding: 2px 9px; }
+.job-status.accepted { background: #d9efe4; color: #17613f; }
+.job-status.pending { background: #f6e2cf; color: #8a4b1f; }
+#reshoot-job-detail { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 8px; font-size: .8rem; }
+#reshoot-job-detail img { width: 100%; border-radius: 5px; }
+#reshoot-job-detail .downloads { padding: 0; margin: 0; }
+.accept-tag-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end; }
+.accept-tag-row label { font-size: .76rem; }
+@media (max-width: 980px) {
+  .reshoot-layout { grid-template-columns: 1fr; }
+}
 @media (max-width: 1110px) {
   .workspace { grid-template-columns: 190px minmax(0,1fr) 245px; gap: 12px; }
   .tool-rail { padding: 11px; }
