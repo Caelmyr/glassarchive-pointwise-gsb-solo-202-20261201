@@ -1,0 +1,15 @@
+name: glassarchive-205
+services:
+  workbench:
+    build: .
+    image: glassarchive-inspection:205
+    init: true
+    network_mode: bridge
+    environment:
+      GLASSARCHIVE_DATA: /data
+    ports:
+      - "127.0.0.1:${GLASSARCHIVE_WEB_PORT:-8425}:8080"
+    volumes:
+      - panel-library:/data
+volumes:
+  panel-library:
